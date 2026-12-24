@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
+import { ApiError } from './utils/apiError.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/authRoutes.js';
@@ -17,20 +18,30 @@ import publicRoutes from './routes/publicRoutes.js';
 export function createApp() {
   const app = express();
 
+  if (env.isProd) {
+    app.set('trust proxy', 1);
+  }
+
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
 
-  const allowedOrigins = env.clientUrl.split(',').map((o) => o.trim());
+  const allowedOrigins = env.clientUrl
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin) || !env.isProd) {
+        if (!origin) return callback(null, true);
+        const normalized = origin.replace(/\/+$/, '');
+        if (allowedOrigins.includes(normalized) || !env.isProd) {
           return callback(null, true);
         }
-        return callback(new Error('Origin not allowed by CORS policy'));
+        return callback(new ApiError(403, 'Origin not allowed by CORS policy'));
       },
       credentials: true,
     })

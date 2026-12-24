@@ -110,6 +110,27 @@ npm run test:server
 | POST | `/api/newsletter` | Public | Subscribe to newsletter |
 | GET/PUT | `/api/settings` | Public / Admin | Store settings & homepage CMS |
 
+## Production Deployment Architecture
+
+- **Frontend (Vercel):** Set Root Directory to `client`. Uses [client/vercel.json](client/vercel.json) for SPA rewrites and security/cache headers.
+  - Build command: `npm run build`
+  - Output directory: `dist`
+  - Required env var: `VITE_API_URL=https://<your-render-service>.onrender.com/api` (see `client/.env.example`)
+- **Backend (Render):** Use the included [render.yaml](render.yaml) Blueprint or create a Web Service with Root Directory `server`.
+  - Build command: `npm install`
+  - Start command: `npm start`
+  - Health check: `/api/health`
+  - Required env vars:
+    - `NODE_ENV=production`
+    - `USE_MEMORY_DB=false`
+    - `MONGODB_URI=<your MongoDB Atlas connection string with /aavre>`
+    - `JWT_SECRET=<random string, min 32 chars>`
+    - `CLIENT_URL=https://<your-vercel-domain>.vercel.app` (no trailing slash; comma-separate multiple origins)
+    - `COOKIE_SECURE=true`
+    - `COOKIE_SAME_SITE=none` (required for cross-origin Vercel ↔ Render cookies)
+    - `PAYMENT_MODE=demo`
+- **Database (MongoDB Atlas):** Ensure the Atlas cluster allows inbound connections from Render (in Atlas → **Network Access**, add `0.0.0.0/0` or Render's outbound IPs) and your database user has read/write permissions on `aavre`.
+
 ## Known Limitations & External Services
 
 - **Payment Gateway:** Checkout runs in clearly labelled **Demo Checkout Mode** (`PAYMENT_MODE=demo`). Configure a real Razorpay or Stripe gateway for live card/UPI processing.

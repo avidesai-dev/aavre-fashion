@@ -19,21 +19,22 @@ export function verifyToken(token) {
   return jwt.verify(token, env.jwtSecret);
 }
 
-export function setAuthCookie(res, token) {
-  res.cookie(AUTH_COOKIE_NAME, token, {
+function getCookieOptions() {
+  return {
     httpOnly: true,
     secure: env.cookieSecure,
-    sameSite: env.isProd ? 'strict' : 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: env.cookieSameSite,
     path: '/',
+  };
+}
+
+export function setAuthCookie(res, token) {
+  res.cookie(AUTH_COOKIE_NAME, token, {
+    ...getCookieOptions(),
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
 
 export function clearAuthCookie(res) {
-  res.clearCookie(AUTH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: env.cookieSecure,
-    sameSite: env.isProd ? 'strict' : 'lax',
-    path: '/',
-  });
+  res.clearCookie(AUTH_COOKIE_NAME, getCookieOptions());
 }
