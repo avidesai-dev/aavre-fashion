@@ -15,10 +15,32 @@ import orderRoutes from './routes/orderRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import publicRoutes from './routes/publicRoutes.js';
 
+const PRODUCTION_ALLOWED_ORIGINS = ['https://aavre-fashion.vercel.app'];
+const DEV_ALLOWED_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+export function getAllowedOrigins({
+  clientUrl = process.env.CLIENT_URL ?? env.clientUrl,
+  isProd = process.env.NODE_ENV === 'production',
+} = {}) {
+  const configured = String(clientUrl || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  return Array.from(
+    new Set([
+      ...PRODUCTION_ALLOWED_ORIGINS,
+      ...(isProd ? [] : DEV_ALLOWED_ORIGINS),
+      ...configured,
+    ])
+  );
+}
+
 export function createApp() {
   const app = express();
 
-  if (env.isProd) {
+  const isProdRuntime = process.env.NODE_ENV === 'production' || env.isProd;
+  if (isProdRuntime) {
     app.set('trust proxy', 1);
   }
 
@@ -28,24 +50,24 @@ export function createApp() {
     })
   );
 
-  const allowedOrigins = env.clientUrl
-    .split(',')
-    .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const corsOptions = {
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      const normalized = origin.trim().replace(/\/+$/, '');
+      const allowedOrigins = getAllowedOrigins({ isProd: isProdRuntime });
+      if (allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new ApiError(403, 'Origin not allowed by CORS policy'));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    optionsSuccessStatus: 204,
+  };
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        const normalized = origin.replace(/\/+$/, '');
-        if (allowedOrigins.includes(normalized) || !env.isProd) {
-          return callback(null, true);
-        }
-        return callback(new ApiError(403, 'Origin not allowed by CORS policy'));
-      },
-      credentials: true,
-    })
-  );
+  app.use(cors(corsOptions));
+  app.options('*', cors(corsOptions));
 
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));

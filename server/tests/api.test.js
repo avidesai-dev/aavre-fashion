@@ -312,4 +312,47 @@ describe('AAVRÉ SQLite / Turso Full-Stack Regression Tests', () => {
     const adminRepair = await ensureAdminAccount({ syncPassword: false });
     assert.equal(adminRepair.action, 'unchanged');
   });
+
+  it('17. Production CORS allows exact Vercel origin with credentials, handles OPTIONS preflight, and rejects unapproved origins', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevClientUrl = process.env.CLIENT_URL;
+    process.env.NODE_ENV = 'production';
+    process.env.CLIENT_URL = '';
+
+    try {
+      const prodApp = createApp();
+
+      // Allowed exact production origin on GET
+      const okRes = await request(prodApp)
+        .get('/api/products?limit=2')
+        .set('Origin', 'https://aavre-fashion.vercel.app');
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers['access-control-allow-origin'], 'https://aavre-fashion.vercel.app');
+      assert.equal(okRes.headers['access-control-allow-credentials'], 'true');
+
+      // OPTIONS preflight succeeds
+      const preflightRes = await request(prodApp)
+        .options('/api/products')
+        .set('Origin', 'https://aavre-fashion.vercel.app')
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'Content-Type, Authorization');
+      assert.equal(preflightRes.status, 204);
+      assert.equal(
+        preflightRes.headers['access-control-allow-origin'],
+        'https://aavre-fashion.vercel.app'
+      );
+      assert.equal(preflightRes.headers['access-control-allow-credentials'], 'true');
+
+      // Unapproved origin rejected with 403 and no ACAO header
+      const badRes = await request(prodApp)
+        .get('/api/products')
+        .set('Origin', 'https://evil-example.com');
+      assert.equal(badRes.status, 403);
+      assert.equal(badRes.headers['access-control-allow-origin'], undefined);
+      assert.equal(badRes.body.message, 'Origin not allowed by CORS policy');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      process.env.CLIENT_URL = prevClientUrl;
+    }
+  });
 });
