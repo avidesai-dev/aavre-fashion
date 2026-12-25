@@ -5,7 +5,8 @@ import { seedDatabase } from './seedHelper.js';
 async function run() {
   const shouldReset = process.argv.includes('--reset');
   await connectDB({ allowMemoryFallback: false });
-  const result = await seedDatabase({ reset: shouldReset });
+  // Never overwrite existing admin passwords during a regular seed (use seed:admin explicitly if needed)
+  const result = await seedDatabase({ reset: shouldReset, syncAdminPassword: false });
   console.log('AAVRÉ database seeded successfully:', result);
   await disconnectDB();
 }
