@@ -10,15 +10,15 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: USE_MEMORY_DB
-        value: "false"
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAME_SITE
         value: none
       - key: PAYMENT_MODE
         value: demo
-      - key: MONGODB_URI
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
         sync: false
       - key: JWT_SECRET
         generateValue: true

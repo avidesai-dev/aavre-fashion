@@ -1,6 +1,7 @@
 import { AUTH_COOKIE_NAME, verifyToken } from '../utils/jwt.js';
 import { ApiError } from '../utils/apiError.js';
-import { User } from '../models/User.js';
+import { getDb, toBool } from '../config/db.js';
+import { serializeUser } from '../db/serializers.js';
 
 function extractToken(req) {
   if (req.cookies && req.cookies[AUTH_COOKIE_NAME]) {
@@ -20,11 +21,16 @@ export async function authenticate(req, _res, next) {
       return next(new ApiError(401, 'Authentication required. Please sign in.'));
     }
     const decoded = verifyToken(token);
-    const user = await User.findById(decoded.sub);
-    if (!user || !user.isActive) {
+    const db = getDb();
+    const result = await db.execute({
+      sql: 'SELECT * FROM users WHERE id = ? LIMIT 1',
+      args: [decoded.sub],
+    });
+    const row = result.rows[0];
+    if (!row || !toBool(row.is_active)) {
       return next(new ApiError(401, 'Invalid or inactive account session.'));
     }
-    req.user = user;
+    req.user = serializeUser(row);
     next();
   } catch {
     next(new ApiError(401, 'Your session has expired. Please sign in again.'));
@@ -36,9 +42,14 @@ export async function optionalAuth(req, _res, next) {
     const token = extractToken(req);
     if (!token) return next();
     const decoded = verifyToken(token);
-    const user = await User.findById(decoded.sub);
-    if (user && user.isActive) {
-      req.user = user;
+    const db = getDb();
+    const result = await db.execute({
+      sql: 'SELECT * FROM users WHERE id = ? LIMIT 1',
+      args: [decoded.sub],
+    });
+    const row = result.rows[0];
+    if (row && toBool(row.is_active)) {
+      req.user = serializeUser(row);
     }
   } catch {
     // Ignore invalid token for optional auth

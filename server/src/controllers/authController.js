@@ -1,24 +1,36 @@
-import { User } from '../models/User.js';
+import bcrypt from 'bcryptjs';
+import { getDb, newId, nowIso, toBool } from '../config/db.js';
+import { serializeUser } from '../db/serializers.js';
 import { ApiError } from '../utils/apiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { signToken, setAuthCookie, clearAuthCookie } from '../utils/jwt.js';
 
 export const register = asyncHandler(async (req, res) => {
   const { name, email, password, phone } = req.body;
-  const existing = await User.findOne({ email: email.toLowerCase() });
-  if (existing) {
+  const normalized = email.toLowerCase().trim();
+  const db = getDb();
+
+  const existing = await db.execute({
+    sql: 'SELECT id FROM users WHERE email = ? LIMIT 1',
+    args: [normalized],
+  });
+  if (existing.rows.length > 0) {
     throw new ApiError(409, 'An account with this email already exists.');
   }
 
+  const hash = await bcrypt.hash(password, 12);
+  const id = newId();
+  const now = nowIso();
+
   // Always force role to 'customer' on public registration
-  const user = await User.create({
-    name,
-    email: email.toLowerCase(),
-    password,
-    phone: phone || '',
-    role: 'customer',
+  await db.execute({
+    sql: `INSERT INTO users (id, name, email, password, phone, role, addresses_json, is_active, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'customer', '[]', 1, ?, ?)`,
+    args: [id, name.trim(), normalized, hash, phone || '', now, now],
   });
 
+  const created = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [id] });
+  const user = serializeUser(created.rows[0]);
   const token = signToken(user);
   setAuthCookie(res, token);
 
@@ -26,22 +38,30 @@ export const register = asyncHandler(async (req, res) => {
     success: true,
     message: 'Account created successfully.',
     token,
-    user: user.toSafeObject(),
+    user,
   });
 });
 
 export const login = asyncHandler(async (req, res) => {
   const { email, password } = req.body;
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
-  if (!user || !user.isActive) {
+  const normalized = email.toLowerCase().trim();
+  const db = getDb();
+
+  const result = await db.execute({
+    sql: 'SELECT * FROM users WHERE email = ? LIMIT 1',
+    args: [normalized],
+  });
+  const row = result.rows[0];
+  if (!row || !toBool(row.is_active)) {
     throw new ApiError(401, 'Invalid email or password.');
   }
 
-  const isMatch = await user.comparePassword(password);
+  const isMatch = await bcrypt.compare(password, row.password);
   if (!isMatch) {
     throw new ApiError(401, 'Invalid email or password.');
   }
 
+  const user = serializeUser(row);
   const token = signToken(user);
   setAuthCookie(res, token);
 
@@ -49,7 +69,7 @@ export const login = asyncHandler(async (req, res) => {
     success: true,
     message: 'Signed in successfully.',
     token,
-    user: user.toSafeObject(),
+    user,
   });
 });
 
@@ -59,45 +79,57 @@ export const logout = asyncHandler(async (_req, res) => {
 });
 
 export const getMe = asyncHandler(async (req, res) => {
-  res.json({
-    success: true,
-    user: req.user.toSafeObject(),
-  });
+  res.json({ success: true, user: req.user });
 });
 
 export const updateProfile = asyncHandler(async (req, res) => {
   const { name, phone, addresses } = req.body;
-  const user = await User.findById(req.user._id);
-  if (!user) throw new ApiError(404, 'User not found.');
+  const db = getDb();
+  const existing = await db.execute({
+    sql: 'SELECT * FROM users WHERE id = ? LIMIT 1',
+    args: [req.user._id],
+  });
+  const row = existing.rows[0];
+  if (!row) throw new ApiError(404, 'User not found.');
 
-  if (name !== undefined) user.name = name;
-  if (phone !== undefined) user.phone = phone;
-  if (Array.isArray(addresses)) user.addresses = addresses;
+  const nextName = name !== undefined ? name.trim() : row.name;
+  const nextPhone = phone !== undefined ? phone : row.phone;
+  const nextAddresses = Array.isArray(addresses) ? JSON.stringify(addresses) : row.addresses_json;
 
-  await user.save();
+  await db.execute({
+    sql: 'UPDATE users SET name = ?, phone = ?, addresses_json = ?, updated_at = ? WHERE id = ?',
+    args: [nextName, nextPhone, nextAddresses, nowIso(), req.user._id],
+  });
+
+  const updated = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [req.user._id] });
   res.json({
     success: true,
     message: 'Profile updated successfully.',
-    user: user.toSafeObject(),
+    user: serializeUser(updated.rows[0]),
   });
 });
 
 export const updatePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
-  const user = await User.findById(req.user._id).select('+password');
-  if (!user) throw new ApiError(404, 'User not found.');
+  const db = getDb();
+  const existing = await db.execute({
+    sql: 'SELECT * FROM users WHERE id = ? LIMIT 1',
+    args: [req.user._id],
+  });
+  const row = existing.rows[0];
+  if (!row) throw new ApiError(404, 'User not found.');
 
-  const isMatch = await user.comparePassword(currentPassword);
+  const isMatch = await bcrypt.compare(currentPassword, row.password);
   if (!isMatch) throw new ApiError(400, 'Current password is incorrect.');
 
-  user.password = newPassword;
-  await user.save();
+  const hash = await bcrypt.hash(newPassword, 12);
+  await db.execute({
+    sql: 'UPDATE users SET password = ?, updated_at = ? WHERE id = ?',
+    args: [hash, nowIso(), req.user._id],
+  });
 
-  const token = signToken(user);
+  const token = signToken(serializeUser(row));
   setAuthCookie(res, token);
 
-  res.json({
-    success: true,
-    message: 'Password updated successfully.',
-  });
+  res.json({ success: true, message: 'Password updated successfully.' });
 });

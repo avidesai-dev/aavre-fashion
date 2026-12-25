@@ -5,9 +5,9 @@ A flagship, full-stack contemporary Indian fashion e-commerce platform uniting a
 ## Technology Stack
 
 - **Frontend:** React 18, Vite, Tailwind CSS, React Router v6, Framer Motion, Lucide React, Axios
-- **Backend:** Node.js, Express.js, MongoDB, Mongoose, JWT (HTTP-only cookie + Bearer token), bcryptjs, Helmet, express-rate-limit, express-validator
-- **Testing:** Node.js built-in test runner, Supertest, `mongodb-memory-server`
-- **Media:** Original generated campaign photography in `client/public/images/` + curated Unsplash product photography + optional Cloudinary upload integration
+- **Backend:** Node.js, Express.js, `@libsql/client` (SQLite locally / Turso in production), JWT (HTTP-only cookie + Bearer token), bcryptjs, Helmet, `express-rate-limit`, `express-validator`
+- **Testing:** Node.js built-in test runner, Supertest, isolated temporary SQLite database
+- **Media:** 8 bespoke generated campaign & lookbook photographs in `client/public/images/` + curated HTTP-200 verified product photography + optional Cloudinary upload integration (uploaded binaries are never stored in SQLite)
 
 ## Design System
 
@@ -25,7 +25,9 @@ A flagship, full-stack contemporary Indian fashion e-commerce platform uniting a
 ```text
 AAVRÉ/
 ├── client/                 # React + Vite storefront & protected admin dashboard
-├── server/                 # Express + Mongoose REST API, models, seeds, tests
+├── server/                 # Express + @libsql/client REST API, schema, seeds, tests
+│   └── data/               # Local SQLite database file (gitignored)
+├── render.yaml             # Render backend deployment blueprint
 └── package.json            # Root convenience scripts
 ```
 
@@ -37,32 +39,31 @@ npm run install:all
 ```
 
 ### 2. Configure Environment Variables
-Copy `server/.env.example` to `server/.env` and update values as needed:
+Copy `server/.env.example` to `server/.env`:
 ```bash
 cp server/.env.example server/.env
 ```
-If you do not have a local MongoDB instance running, set `USE_MEMORY_DB=true` in `server/.env` for development (the server will automatically boot and seed an in-memory MongoDB database).
+By default in local development, the backend automatically creates and migrates a persistent SQLite database at `server/data/aavre.db` and seeds it on first boot if empty.
 
-### 3. Seed the Database (when using a real MongoDB instance)
+### 3. Seed or Resync Manually (Optional)
 ```bash
+# Safe idempotent seed (never overwrites existing admin passwords)
 npm run seed
-```
-To reset categories, collections, products, and store settings:
-```bash
+
+# Reset catalogue tables only (categories, collections, products, settings)
 npm --prefix server run seed -- --reset
-```
-To ensure or resync the local development administrator account without resetting products:
-```bash
+
+# Explicitly ensure or sync the local development admin account
 npm --prefix server run seed:admin
 ```
 
 ### 4. Demo Credentials (Local Development)
 Configure your preferred demo credentials in `server/.env` before seeding:
-- `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` (local dev email: `admin@aavre.in`)
-- `SEED_CUSTOMER_EMAIL` / `SEED_CUSTOMER_PASSWORD` (local dev email: `ananya@example.com`)
+- `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` (default local dev email: `admin@aavre.in`)
+- `SEED_CUSTOMER_EMAIL` / `SEED_CUSTOMER_PASSWORD` (default local dev email: `ananya@example.com`)
 - Dedicated Admin Login Portal: `http://localhost:5173/admin/login`
 
-> **Security Note:** Never use default passwords in production. Set strong unique values for `JWT_SECRET`, `SEED_ADMIN_PASSWORD`, and `MONGODB_URI`.
+> **Security Note:** Never use default passwords in production. Set strong unique values for `JWT_SECRET`, `TURSO_AUTH_TOKEN`, and admin passwords.
 
 ### 5. Run the Application
 In two terminals:
@@ -72,7 +73,7 @@ npm run dev:client
 ```
 - Storefront: `http://localhost:5173`
 - API Health: `http://localhost:5000/api/health`
-- Admin Dashboard: `http://localhost:5173/admin`
+- Admin Dashboard: `http://localhost:5173/admin/login`
 
 ## Build & Test Commands
 
@@ -80,59 +81,36 @@ npm run dev:client
 # Production frontend build
 npm run build
 
-# Backend API integration test suite
+# Backend SQLite/Turso regression test suite (15 suites covering init, seed, auth, CRUD, checkout, persistence)
 npm run test:server
 ```
 
-## REST API Overview
+## Production Deployment Architecture (Vercel + Render + Turso)
 
-| Method | Endpoint | Access | Description |
-|--------|----------|--------|-------------|
-| GET | `/api/health` | Public | API health check & payment mode |
-| POST | `/api/auth/register` | Public | Register customer account |
-| POST | `/api/auth/login` | Public | Sign in (HTTP-only cookie + token) |
-| POST | `/api/auth/logout` | Public | Clear session cookie |
-| GET | `/api/auth/me` | Auth | Current user profile |
-| GET | `/api/products` | Public | List products with filters, search, sort & pagination |
-| GET | `/api/products/filters` | Public | Available categories, sizes, colours & price range |
-| GET | `/api/products/:slug` | Public | Product details + related products |
-| POST/PUT/DELETE | `/api/products` | Admin | Create, update, archive/delete product |
-| GET | `/api/categories` | Public | List categories |
-| GET | `/api/collections` | Public | List editorial collections |
-| GET/POST/PUT/DELETE | `/api/cart` | Auth | Server-persisted shopping bag |
-| GET/POST | `/api/wishlist` | Auth | Server-persisted wishlist |
-| POST | `/api/orders` | Public/Auth | Create order (server-side price validation & stock decrement) |
-| GET | `/api/orders/mine` | Auth | Customer order history |
-| GET | `/api/admin/overview` | Admin | KPIs, revenue, low-stock & recent orders |
-| GET/PATCH | `/api/admin/orders` | Admin | Manage orders & fulfilment status |
-| GET/PATCH | `/api/admin/inventory` | Admin | Variant-level stock control |
-| GET | `/api/admin/customers` | Admin | Customer directory & spend summary |
-| POST | `/api/newsletter` | Public | Subscribe to newsletter |
-| GET/PUT | `/api/settings` | Public / Admin | Store settings & homepage CMS |
-
-## Production Deployment Architecture
-
-- **Frontend (Vercel):** Set Root Directory to `client`. Uses [client/vercel.json](client/vercel.json) for SPA rewrites and security/cache headers.
-  - Build command: `npm run build`
-  - Output directory: `dist`
-  - Required env var: `VITE_API_URL=https://<your-render-service>.onrender.com/api` (see `client/.env.example`)
-- **Backend (Render):** Use the included [render.yaml](render.yaml) Blueprint or create a Web Service with Root Directory `server`.
+- **Database (Turso):**
+  1. Create a Turso database (e.g. `turso db create aavre`).
+  2. Obtain your `TURSO_DATABASE_URL` (`libsql://...`) and `TURSO_AUTH_TOKEN`.
+  3. The server automatically runs idempotent `CREATE TABLE IF NOT EXISTS` migrations on startup. Production **strictly requires** a hosted `libsql://` or `https://` Turso URL (local SQLite files are rejected on ephemeral Render filesystems).
+- **Backend (Render):** Use [render.yaml](render.yaml) or create a Web Service with Root Directory `server`.
   - Build command: `npm install`
   - Start command: `npm start`
   - Health check: `/api/health`
   - Required env vars:
     - `NODE_ENV=production`
-    - `USE_MEMORY_DB=false`
-    - `MONGODB_URI=<your MongoDB Atlas connection string with /aavre>`
+    - `TURSO_DATABASE_URL=libsql://<your-db>.turso.io`
+    - `TURSO_AUTH_TOKEN=<your-turso-token>`
     - `JWT_SECRET=<random string, min 32 chars>`
-    - `CLIENT_URL=https://<your-vercel-domain>.vercel.app` (no trailing slash; comma-separate multiple origins)
+    - `CLIENT_URL=https://<your-vercel-domain>.vercel.app` (no trailing slash)
     - `COOKIE_SECURE=true`
-    - `COOKIE_SAME_SITE=none` (required for cross-origin Vercel ↔ Render cookies)
+    - `COOKIE_SAME_SITE=none`
     - `PAYMENT_MODE=demo`
-- **Database (MongoDB Atlas):** Ensure the Atlas cluster allows inbound connections from Render (in Atlas → **Network Access**, add `0.0.0.0/0` or Render's outbound IPs) and your database user has read/write permissions on `aavre`.
+- **Frontend (Vercel):** Set Root Directory to `client`. Uses [client/vercel.json](client/vercel.json).
+  - Build command: `npm run build`
+  - Output directory: `dist`
+  - Required env var: `VITE_API_URL=https://<your-render-service>.onrender.com/api`
 
 ## Known Limitations & External Services
 
-- **Payment Gateway:** Checkout runs in clearly labelled **Demo Checkout Mode** (`PAYMENT_MODE=demo`). Configure a real Razorpay or Stripe gateway for live card/UPI processing.
-- **Image Uploads:** Cloudinary upload endpoint (`/api/admin/upload`) is implemented and requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `server/.env`. Direct image URLs work out of the box.
+- **Payment Gateway:** Checkout runs in clearly labelled **Demo Checkout Mode** (`PAYMENT_MODE=demo`). Configure Razorpay or Stripe for live card/UPI processing.
+- **Image Uploads:** Cloudinary upload endpoint (`/api/admin/upload`) requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`. Uploaded image binaries are never stored in SQLite; direct image URLs work out of the box.
 - **Transactional Email:** Order confirmation emails are not dispatched until an SMTP/Resend/SES provider is configured.

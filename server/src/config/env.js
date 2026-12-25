@@ -11,13 +11,15 @@ const nodeEnv = process.env.NODE_ENV || 'development';
 const isProd = nodeEnv === 'production';
 const cookieSecure = process.env.COOKIE_SECURE === 'true' || isProd;
 
+const defaultLocalDbUrl = `file:${path.resolve(__dirname, '../../data/aavre.db').replace(/\\/g, '/')}`;
+
 export const env = {
   nodeEnv,
   isProd,
   port: Number(process.env.PORT) || 5000,
   clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
-  mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/aavre',
-  useMemoryDb: !isProd && process.env.USE_MEMORY_DB === 'true',
+  databaseUrl: process.env.TURSO_DATABASE_URL || process.env.SQLITE_DATABASE_URL || defaultLocalDbUrl,
+  databaseAuthToken: process.env.TURSO_AUTH_TOKEN || '',
   jwtSecret:
     process.env.JWT_SECRET ||
     (isProd ? '' : 'aavre_dev_secret_change_in_production_2026'),
@@ -33,10 +35,18 @@ export const env = {
 };
 
 export function validateEnv() {
-  if (env.isProd && (!env.jwtSecret || env.jwtSecret.length < 32)) {
-    throw new Error('JWT_SECRET must be set to at least 32 characters in production.');
-  }
-  if (env.isProd && !process.env.MONGODB_URI) {
-    throw new Error('MONGODB_URI must be configured in production.');
+  if (env.isProd) {
+    if (!env.jwtSecret || env.jwtSecret.length < 32) {
+      throw new Error('JWT_SECRET must be set to at least 32 characters in production.');
+    }
+    const dbUrl = process.env.TURSO_DATABASE_URL || '';
+    if (!dbUrl || (!dbUrl.startsWith('libsql://') && !dbUrl.startsWith('https://'))) {
+      throw new Error(
+        'TURSO_DATABASE_URL must be configured as a hosted Turso URL (libsql:// or https://) in production. Local SQLite files are not permitted on ephemeral production hosts.'
+      );
+    }
+    if (!process.env.TURSO_AUTH_TOKEN) {
+      throw new Error('TURSO_AUTH_TOKEN must be configured in production.');
+    }
   }
 }

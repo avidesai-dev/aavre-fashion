@@ -1,204 +1,230 @@
-import { Cart } from '../models/Cart.js';
-import { Wishlist } from '../models/Wishlist.js';
-import { Product } from '../models/Product.js';
+import { getDb, newId, nowIso, parseJson } from '../config/db.js';
+import { serializeProduct, hydrateProducts } from '../db/serializers.js';
 import { ApiError } from '../utils/apiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
-function getVariantStock(product, size, color) {
-  if (product.variants && product.variants.length > 0) {
-    const match = product.variants.find(
-      (v) => v.size === size && v.color.toLowerCase() === String(color).toLowerCase()
+function getVariantStock(productRow, size, color) {
+  const variants = parseJson(productRow.variants_json, []);
+  if (variants.length > 0) {
+    const match = variants.find(
+      (v) => v.size === size && String(v.color).toLowerCase() === String(color).toLowerCase()
     );
-    return match ? match.stock : 0;
+    return match ? Number(match.stock) : 0;
   }
-  return product.stock;
+  return Number(productRow.stock) || 0;
+}
+
+async function fetchFormattedCart(db, userId) {
+  const res = await db.execute({
+    sql: `SELECT ci.id AS ci_id, ci.size, ci.color, ci.quantity, p.*
+          FROM cart_items ci
+          JOIN products p ON p.id = ci.product_id
+          WHERE ci.user_id = ? AND p.is_active = 1
+          ORDER BY ci.created_at ASC`,
+    args: [userId],
+  });
+
+  return res.rows.map((r) => ({
+    _id: r.ci_id,
+    size: r.size,
+    color: r.color,
+    quantity: Number(r.quantity),
+    product: serializeProduct(r),
+  }));
 }
 
 export const getCart = asyncHandler(async (req, res) => {
-  const cart = await Cart.findOne({ user: req.user._id }).populate({
-    path: 'items.product',
-    select: 'name slug price originalPrice images sku sizes colors variants stock isActive',
-  });
-
-  res.json({
-    success: true,
-    items: cart ? cart.items.filter((item) => item.product && item.product.isActive) : [],
-  });
+  const items = await fetchFormattedCart(getDb(), req.user._id);
+  res.json({ success: true, items });
 });
 
 export const addToCart = asyncHandler(async (req, res) => {
   const { productId, size, color, quantity = 1 } = req.body;
-  const product = await Product.findById(productId);
-  if (!product || !product.isActive) {
-    throw new ApiError(404, 'Product is unavailable.');
-  }
+  const db = getDb();
 
-  const available = getVariantStock(product, size, color);
-  if (available < 1) {
-    throw new ApiError(400, 'Selected variant is currently out of stock.');
-  }
+  const prodRes = await db.execute({
+    sql: 'SELECT * FROM products WHERE id = ? AND is_active = 1 LIMIT 1',
+    args: [productId],
+  });
+  const productRow = prodRes.rows[0];
+  if (!productRow) throw new ApiError(404, 'Product is unavailable.');
 
-  let cart = await Cart.findOne({ user: req.user._id });
-  if (!cart) {
-    cart = new Cart({ user: req.user._id, items: [] });
-  }
+  const available = getVariantStock(productRow, size, color);
+  if (available < 1) throw new ApiError(400, 'Selected variant is currently out of stock.');
 
-  const existing = cart.items.find(
-    (item) =>
-      String(item.product) === String(productId) &&
-      item.size === size &&
-      item.color.toLowerCase() === String(color).toLowerCase()
-  );
+  const existingRes = await db.execute({
+    sql: `SELECT id, quantity FROM cart_items
+          WHERE user_id = ? AND product_id = ? AND size = ? AND LOWER(color) = LOWER(?) LIMIT 1`,
+    args: [req.user._id, productId, size, color],
+  });
 
-  const nextQty = existing ? existing.quantity + Number(quantity) : Number(quantity);
+  const existing = existingRes.rows[0];
+  const nextQty = existing ? Number(existing.quantity) + Number(quantity) : Number(quantity);
   if (nextQty > available) {
     throw new ApiError(400, `Only ${available} piece(s) available for the selected variant.`);
   }
 
+  const now = nowIso();
   if (existing) {
-    existing.quantity = Math.min(20, nextQty);
+    await db.execute({
+      sql: 'UPDATE cart_items SET quantity = ?, updated_at = ? WHERE id = ?',
+      args: [Math.min(20, nextQty), now, existing.id],
+    });
   } else {
-    cart.items.push({ product: productId, size, color, quantity: Math.min(20, Number(quantity)) });
+    await db.execute({
+      sql: `INSERT INTO cart_items (id, user_id, product_id, size, color, quantity, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [newId(), req.user._id, productId, size, color, Math.min(20, Number(quantity)), now, now],
+    });
   }
 
-  await cart.save();
-  await cart.populate({
-    path: 'items.product',
-    select: 'name slug price originalPrice images sku sizes colors variants stock isActive',
-  });
-
-  res.json({
-    success: true,
-    message: 'Added to bag.',
-    items: cart.items,
-  });
+  const items = await fetchFormattedCart(db, req.user._id);
+  res.json({ success: true, message: 'Added to bag.', items });
 });
 
 export const updateCartItem = asyncHandler(async (req, res) => {
   const { itemId } = req.params;
   const { quantity } = req.body;
+  const db = getDb();
 
-  const cart = await Cart.findOne({ user: req.user._id });
-  if (!cart) throw new ApiError(404, 'Cart not found.');
-
-  const item = cart.items.id(itemId);
+  const itemRes = await db.execute({
+    sql: 'SELECT * FROM cart_items WHERE id = ? AND user_id = ? LIMIT 1',
+    args: [itemId, req.user._id],
+  });
+  const item = itemRes.rows[0];
   if (!item) throw new ApiError(404, 'Cart item not found.');
 
-  const product = await Product.findById(item.product);
-  if (!product || !product.isActive) {
-    throw new ApiError(400, 'Product is no longer available.');
-  }
+  const prodRes = await db.execute({
+    sql: 'SELECT * FROM products WHERE id = ? AND is_active = 1 LIMIT 1',
+    args: [item.product_id],
+  });
+  const productRow = prodRes.rows[0];
+  if (!productRow) throw new ApiError(400, 'Product is no longer available.');
 
-  const available = getVariantStock(product, item.size, item.color);
+  const available = getVariantStock(productRow, item.size, item.color);
   if (quantity > available) {
     throw new ApiError(400, `Only ${available} piece(s) available in stock.`);
   }
 
-  item.quantity = Number(quantity);
-  await cart.save();
-  await cart.populate({
-    path: 'items.product',
-    select: 'name slug price originalPrice images sku sizes colors variants stock isActive',
+  await db.execute({
+    sql: 'UPDATE cart_items SET quantity = ?, updated_at = ? WHERE id = ?',
+    args: [Number(quantity), nowIso(), itemId],
   });
 
-  res.json({ success: true, items: cart.items });
+  const items = await fetchFormattedCart(db, req.user._id);
+  res.json({ success: true, items });
 });
 
 export const removeCartItem = asyncHandler(async (req, res) => {
-  const cart = await Cart.findOne({ user: req.user._id });
-  if (!cart) return res.json({ success: true, items: [] });
-
-  cart.items = cart.items.filter((i) => String(i._id) !== req.params.itemId);
-  await cart.save();
-  await cart.populate({
-    path: 'items.product',
-    select: 'name slug price originalPrice images sku sizes colors variants stock isActive',
+  const db = getDb();
+  await db.execute({
+    sql: 'DELETE FROM cart_items WHERE id = ? AND user_id = ?',
+    args: [req.params.itemId, req.user._id],
   });
-
-  res.json({ success: true, items: cart.items });
+  const items = await fetchFormattedCart(db, req.user._id);
+  res.json({ success: true, items });
 });
 
 export const clearCart = asyncHandler(async (req, res) => {
-  await Cart.findOneAndUpdate({ user: req.user._id }, { $set: { items: [] } });
+  await getDb().execute({
+    sql: 'DELETE FROM cart_items WHERE user_id = ?',
+    args: [req.user._id],
+  });
   res.json({ success: true, items: [] });
 });
 
 export const syncCart = asyncHandler(async (req, res) => {
   const { items = [] } = req.body;
-  let cart = await Cart.findOne({ user: req.user._id });
-  if (!cart) cart = new Cart({ user: req.user._id, items: [] });
+  const db = getDb();
+  const now = nowIso();
 
   for (const incoming of items) {
-    const product = await Product.findById(incoming.productId);
-    if (!product || !product.isActive) continue;
-    const available = getVariantStock(product, incoming.size, incoming.color);
+    const prodRes = await db.execute({
+      sql: 'SELECT * FROM products WHERE id = ? AND is_active = 1 LIMIT 1',
+      args: [incoming.productId],
+    });
+    const productRow = prodRes.rows[0];
+    if (!productRow) continue;
+
+    const available = getVariantStock(productRow, incoming.size, incoming.color);
     if (available < 1) continue;
 
-    const existing = cart.items.find(
-      (i) =>
-        String(i.product) === String(product._id) &&
-        i.size === incoming.size &&
-        i.color.toLowerCase() === String(incoming.color).toLowerCase()
-    );
+    const existingRes = await db.execute({
+      sql: `SELECT id, quantity FROM cart_items
+            WHERE user_id = ? AND product_id = ? AND size = ? AND LOWER(color) = LOWER(?) LIMIT 1`,
+      args: [req.user._id, productRow.id, incoming.size, incoming.color],
+    });
     const qty = Math.min(available, 20, Math.max(1, Number(incoming.quantity) || 1));
-    if (existing) {
-      existing.quantity = Math.min(available, Math.max(existing.quantity, qty));
+
+    if (existingRes.rows[0]) {
+      const mergedQty = Math.min(available, Math.max(Number(existingRes.rows[0].quantity), qty));
+      await db.execute({
+        sql: 'UPDATE cart_items SET quantity = ?, updated_at = ? WHERE id = ?',
+        args: [mergedQty, now, existingRes.rows[0].id],
+      });
     } else {
-      cart.items.push({ product: product._id, size: incoming.size, color: incoming.color, quantity: qty });
+      await db.execute({
+        sql: `INSERT INTO cart_items (id, user_id, product_id, size, color, quantity, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [newId(), req.user._id, productRow.id, incoming.size, incoming.color, qty, now, now],
+      });
     }
   }
 
-  await cart.save();
-  await cart.populate({
-    path: 'items.product',
-    select: 'name slug price originalPrice images sku sizes colors variants stock isActive',
-  });
-
-  res.json({ success: true, items: cart.items });
+  const synced = await fetchFormattedCart(db, req.user._id);
+  res.json({ success: true, items: synced });
 });
 
+async function fetchFormattedWishlist(db, userId) {
+  const res = await db.execute({
+    sql: `SELECT p.* FROM wishlist_items wi
+          JOIN products p ON p.id = wi.product_id
+          WHERE wi.user_id = ? AND p.is_active = 1
+          ORDER BY wi.created_at DESC`,
+    args: [userId],
+  });
+  return hydrateProducts(db, res.rows);
+}
+
 export const getWishlist = asyncHandler(async (req, res) => {
-  const wishlist = await Wishlist.findOne({ user: req.user._id }).populate({
-    path: 'products',
-    select: 'name slug price originalPrice images category sizes colors stock isActive isNewArrival',
-    populate: { path: 'category', select: 'name slug' },
-  });
-  res.json({
-    success: true,
-    products: wishlist ? wishlist.products.filter((p) => p && p.isActive) : [],
-  });
+  const products = await fetchFormattedWishlist(getDb(), req.user._id);
+  res.json({ success: true, products });
 });
 
 export const toggleWishlist = asyncHandler(async (req, res) => {
   const { productId } = req.params;
-  const product = await Product.findById(productId);
-  if (!product) throw new ApiError(404, 'Product not found.');
+  const db = getDb();
 
-  let wishlist = await Wishlist.findOne({ user: req.user._id });
-  if (!wishlist) {
-    wishlist = new Wishlist({ user: req.user._id, products: [] });
-  }
+  const prodRes = await db.execute({
+    sql: 'SELECT id FROM products WHERE id = ? LIMIT 1',
+    args: [productId],
+  });
+  if (!prodRes.rows[0]) throw new ApiError(404, 'Product not found.');
 
-  const index = wishlist.products.findIndex((id) => String(id) === String(productId));
+  const existing = await db.execute({
+    sql: 'SELECT 1 FROM wishlist_items WHERE user_id = ? AND product_id = ? LIMIT 1',
+    args: [req.user._id, productId],
+  });
+
   let added = false;
-  if (index >= 0) {
-    wishlist.products.splice(index, 1);
+  if (existing.rows.length > 0) {
+    await db.execute({
+      sql: 'DELETE FROM wishlist_items WHERE user_id = ? AND product_id = ?',
+      args: [req.user._id, productId],
+    });
   } else {
-    wishlist.products.push(productId);
+    await db.execute({
+      sql: 'INSERT INTO wishlist_items (user_id, product_id, created_at) VALUES (?, ?, ?)',
+      args: [req.user._id, productId, nowIso()],
+    });
     added = true;
   }
 
-  await wishlist.save();
-  await wishlist.populate({
-    path: 'products',
-    select: 'name slug price originalPrice images category sizes colors stock isActive isNewArrival',
-    populate: { path: 'category', select: 'name slug' },
-  });
-
+  const products = await fetchFormattedWishlist(db, req.user._id);
   res.json({
     success: true,
     added,
     message: added ? 'Saved to wishlist.' : 'Removed from wishlist.',
-    products: wishlist.products.filter((p) => p && p.isActive),
+    products,
   });
 });

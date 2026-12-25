@@ -1,13 +1,12 @@
-import { env } from '../config/env.js';
 import { connectDB, disconnectDB } from '../config/db.js';
 import { seedDatabase } from './seedHelper.js';
 
 async function run() {
   const shouldReset = process.argv.includes('--reset');
-  await connectDB({ allowMemoryFallback: false });
-  // Never overwrite existing admin passwords during a regular seed (use seed:admin explicitly if needed)
+  await connectDB();
+  // Never overwrite existing admin passwords during ordinary seeding (use seed:admin explicitly)
   const result = await seedDatabase({ reset: shouldReset, syncAdminPassword: false });
-  console.log('AAVRÉ database seeded successfully:', result);
+  console.log('AAVRÉ SQLite database seeded successfully:', result);
   await disconnectDB();
 }
 

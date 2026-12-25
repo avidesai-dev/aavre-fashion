@@ -2,7 +2,7 @@ import { connectDB, disconnectDB } from '../config/db.js';
 import { ensureAdminAccount, getSeedCredentials } from './seedHelper.js';
 
 async function run() {
-  await connectDB({ allowMemoryFallback: false });
+  await connectDB();
   const result = await ensureAdminAccount({ syncPassword: true });
   const { adminEmail } = getSeedCredentials();
   console.log(`Admin account check complete (${result.action}): ${adminEmail}`);

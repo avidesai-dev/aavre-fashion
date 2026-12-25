@@ -20,7 +20,7 @@ router.post(
   '/cart',
   authenticate,
   [
-    body('productId').isMongoId().withMessage('Valid product ID is required.'),
+    body('productId').trim().notEmpty().withMessage('Valid product ID is required.'),
     body('size').trim().notEmpty().withMessage('Size is required.'),
     body('color').trim().notEmpty().withMessage('Colour is required.'),
     body('quantity').optional().isInt({ min: 1, max: 20 }),

@@ -1,50 +1,96 @@
-import mongoose from 'mongoose';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { createClient } from '@libsql/client';
 import { env } from './env.js';
+import { SCHEMA_STATEMENTS } from './schema.js';
 
-let memoryServer = null;
+let client = null;
+let currentUrl = null;
 
-function sanitizeMongoError(err) {
-  const raw = String(err?.message || 'Unknown connection error');
-  return raw
-    .replace(/mongodb(\+srv)?:\/\/[^\s'"`]+/gi, '[REDACTED_MONGODB_URI]')
-    .replace(/(password|pwd|pass)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+export function newId() {
+  return crypto.randomBytes(12).toString('hex');
 }
 
-export async function connectDB({ allowMemoryFallback = env.useMemoryDb } = {}) {
-  mongoose.set('strictQuery', true);
+export function nowIso() {
+  return new Date().toISOString();
+}
 
-  const isAtlasUri = env.mongodbUri.startsWith('mongodb+srv://');
+export function parseJson(value, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  if (typeof value !== 'string') return value;
   try {
-    await mongoose.connect(env.mongodbUri, {
-      serverSelectionTimeoutMS: isAtlasUri || !allowMemoryFallback ? 10000 : 3000,
-    });
-    console.log(`MongoDB connected: ${mongoose.connection.host}`);
-    return { usingMemoryDb: false };
-  } catch (err) {
-    const details = [err?.name, err?.code].filter(Boolean).join(' / ');
-    const safeMessage = sanitizeMongoError(err);
-    const reason = details ? `${details}: ${safeMessage}` : safeMessage;
-
-    if (!allowMemoryFallback || env.isProd) {
-      console.error(`MongoDB connection failed (${reason})`);
-      throw err;
-    }
-
-    console.warn(`MongoDB connection failed (${reason})`);
-    console.warn('Starting in-memory MongoDB for local development...');
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
-    memoryServer = await MongoMemoryServer.create();
-    const uri = memoryServer.getUri();
-    await mongoose.connect(uri);
-    console.log('In-memory MongoDB connected (data resets on server restart).');
-    return { usingMemoryDb: true };
+    return JSON.parse(value);
+  } catch {
+    return fallback;
   }
 }
 
+export function toBool(value) {
+  return value === 1 || value === true || value === '1';
+}
+
+export function fromBool(value) {
+  return value ? 1 : 0;
+}
+
+function ensureLocalDir(url) {
+  if (!url.startsWith('file:') || url === 'file::memory:') return;
+  const rawPath = url.slice(5);
+  const dir = path.dirname(rawPath);
+  if (dir && !fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+function sanitizeDbError(err) {
+  const raw = String(err?.message || 'Unknown database error');
+  return raw
+    .replace(/libsql:\/\/[^\s'"`]+/gi, '[REDACTED_DB_URL]')
+    .replace(/(authToken|token|password|pwd)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+}
+
+export async function connectDB({ url = env.databaseUrl, authToken = env.databaseAuthToken } = {}) {
+  try {
+    ensureLocalDir(url);
+    client = createClient({
+      url,
+      ...(authToken ? { authToken } : {}),
+    });
+    currentUrl = url;
+
+    // Enable foreign key constraints
+    await client.execute('PRAGMA foreign_keys = ON');
+
+    // Run idempotent schema migrations
+    for (const stmt of SCHEMA_STATEMENTS) {
+      await client.execute(stmt);
+    }
+
+    const isRemote = url.startsWith('libsql://') || url.startsWith('https://');
+    console.log(`Database connected (${isRemote ? 'Turso remote' : 'local SQLite'})`);
+    return { isRemote, url: isRemote ? 'turso' : url };
+  } catch (err) {
+    console.error(`Database connection failed: ${sanitizeDbError(err)}`);
+    throw err;
+  }
+}
+
+export function getDb() {
+  if (!client) {
+    throw new Error('Database is not initialized. Call connectDB() first.');
+  }
+  return client;
+}
+
+export function getCurrentDbUrl() {
+  return currentUrl;
+}
+
 export async function disconnectDB() {
-  await mongoose.disconnect();
-  if (memoryServer) {
-    await memoryServer.stop();
-    memoryServer = null;
+  if (client) {
+    client.close();
+    client = null;
+    currentUrl = null;
   }
 }

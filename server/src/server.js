@@ -5,15 +5,15 @@ import { seedDatabaseIfEmpty, ensureAdminAccount } from './seeds/seedHelper.js';
 
 async function bootstrap() {
   validateEnv();
-  const { usingMemoryDb } = await connectDB({
-    allowMemoryFallback: env.useMemoryDb || !env.isProd,
-  });
+  const { isRemote } = await connectDB();
 
-  if (usingMemoryDb) {
-    console.log('Seeding fresh in-memory database with AAVRÉ demonstration catalogue...');
-    await seedDatabaseIfEmpty();
+  if (!env.isProd && !isRemote) {
+    // Convenient first-boot seeding for local SQLite development
+    const seeded = await seedDatabaseIfEmpty();
+    if (seeded) {
+      console.log('Initialized local SQLite catalogue:', seeded);
+    }
   } else if (!env.isProd) {
-    // Ensure a valid local development admin account exists even if DB was partially seeded
     const result = await ensureAdminAccount({ syncPassword: false });
     if (result.action !== 'unchanged') {
       console.log(`Development admin account ${result.action}: ${result.admin.email}`);
@@ -27,6 +27,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  console.error('Failed to start AAVRÉ server:', err);
+  console.error('Failed to start AAVRÉ server:', err.message);
   process.exit(1);
 });
