@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 export function SafeImage({
   src,
@@ -6,14 +6,20 @@ export function SafeImage({
   className = '',
   containerClassName = '',
   aspectClass = '',
-  loading = 'lazy',
+  loading = 'eager',
 }) {
+  const imgRef = useRef(null);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    setLoaded(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
   }, [src]);
 
   if (!src || failed) {
@@ -53,19 +59,19 @@ export function SafeImage({
       {!loaded && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-ivory-deep animate-pulse"
+          className="absolute inset-0 bg-ivory-deep animate-pulse pointer-events-none"
         />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt || 'AAVRÉ contemporary Indian garment'}
         loading={loading}
         decoding="async"
+        referrerPolicy="no-referrer"
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
-        className={`w-full h-full object-cover object-center transition-opacity duration-500 ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        } ${className}`}
+        className={`relative z-[1] w-full h-full object-cover object-center ${className}`}
       />
     </div>
   );

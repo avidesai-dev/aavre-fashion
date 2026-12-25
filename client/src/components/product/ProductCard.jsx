@@ -25,7 +25,8 @@ export function ProductCard({ product }) {
             <SafeImage
               src={secondaryImage.url}
               alt={secondaryImage.alt || `${product.name} alternate view`}
-              containerClassName="!absolute inset-0 opacity-0 transition-opacity duration-500 ease-editorial group-hover:opacity-100"
+              loading="lazy"
+              containerClassName="!absolute inset-0 z-[2] pointer-events-none opacity-0 transition-opacity duration-500 ease-editorial group-hover:opacity-100"
               aspectClass="w-full h-full"
             />
           )}
